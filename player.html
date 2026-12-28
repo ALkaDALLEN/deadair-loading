@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Loading screen player</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+#bg{position:fixed;left:50%;top:50%;width:max(100vw,177.78vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%);opacity:0;transition:opacity 1.2s}
+#bg.on{opacity:1}
+#bg iframe,#mu iframe{width:100%;height:100%;border:0;display:block}
+#mu{position:fixed;background:#000;display:none;transition:opacity .35s}
+</style>
+</head>
+<body>
+<div id="bg"><div id="bgp"></div></div>
+<div id="mu"><div id="mup"></div></div>
+<script>
+// Plays YouTube for the FiveM loading screen, which controls it by messages.
+(() => {
+  const $ = id => document.getElementById(id);
+  const tell = m => parent.postMessage({ ls: 1, ...m }, "*");
+  const id = u => { const s = String(u || "").trim(), m = s.match(/(?:youtu\.be\/|[?&]v=|\/(?:embed|shorts|live)\/)([\w-]{11})/); return m ? m[1] : /^[\w-]{11}$/.test(s) ? s : null; };
+  let cfg, bg, mu, order = [], pos = 0, bad = 0, started = false;
+  const audio = () => order.length ? mu : bg;
+  const music = x => tell({ event: "music", index: order.length ? order[pos].i : -1, playing: false, ...x });
+  const place = s => Object.assign($("mu").style, { left: s.x + "px", top: s.y + "px", width: s.w + "px", height: s.h + "px" });
+
+  function state(e) {
+    if (e.data === 1) { started = true; bad = 0; music({ playing: true }); }
+    if (e.data === 2) music({});
+  }
+  function go(step) {
+    if (!order.length || !mu) return;
+    pos = (pos + step + order.length) % order.length;
+    mu.loadVideoById(order[pos].v);
+  }
+  function build() {
+    const vars = { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0, origin: location.origin };
+    const v = id(cfg.video);
+    order = (cfg.tracks || []).map((u, i) => ({ i, v: id(u) })).filter(t => t.v);
+    if (cfg.shuffle) for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    if (!order.length && !v) return music({ failed: true });
+    if (v) bg = new YT.Player("bgp", {
+      videoId: v, playerVars: { ...vars, mute: 1, start: cfg.start },
+      events: {
+        onReady: e => { e.target.mute(); e.target.playVideo(); },
+        onStateChange: e => {
+          if (e.data === 0) { e.target.seekTo(cfg.start || 0); e.target.playVideo(); }
+          if (e.data === 1 && !$("bg").className) {
+            $("bg").className = "on"; tell({ event: "video", ok: true });
+            if (!order.length) { e.target.unMute(); e.target.setVolume(cfg.volume); }
+          }
+          if (!order.length) state(e);
+        },
+        onError: e => { console.warn("[loading] background video error", e.data); $("bg").style.display = "none"; tell({ event: "video", ok: false }); if (!order.length) music({ failed: true }); }
+      }
+    }); else tell({ event: "video", ok: false });
+    if (order.length) {
+      $("mu").style.display = "block"; place(cfg.slot);
+      mu = new YT.Player("mup", {
+        videoId: order[0].v, playerVars: vars,
+        events: {
+          onReady: e => { e.target.setVolume(cfg.volume); e.target.playVideo(); setTimeout(() => started || bad || music({ blocked: true }), 5000); },
+          onStateChange: e => { if (e.data === 0) go(1); state(e); },
+          onError: e => {
+            console.warn("[loading] music error", e.data, order[pos].v);
+            if (++bad >= order.length) { $("mu").style.display = "none"; music({ failed: true }); } else go(1);
+          }
+        }
+      });
+    }
+  }
+  addEventListener("message", e => {
+    const m = e.data;
+    if (e.source !== parent || !m || !m.ls) return;
+    if (m.cmd === "init" && !cfg) {
+      cfg = m;
+      window.onYouTubeIframeAPIReady = build;
+      const s = document.createElement("script");
+      s.src = "https://www.youtube.com/iframe_api";
+      s.onerror = () => { tell({ event: "video", ok: false }); music({ failed: true }); };
+      document.head.append(s);
+      return;
+    }
+    if (m.cmd === "slot") return place(m.slot);
+    if (m.cmd === "tile") { $("mu").style.opacity = m.show ? 1 : 0; return; }
+    if (m.cmd === "volume" && cfg) cfg.volume = m.volume;
+    const a = audio();
+    if (!a || !a.playVideo) return;
+    if (m.cmd === "play") a.playVideo();
+    if (m.cmd === "pause") a.pauseVideo();
+    if (m.cmd === "volume") a.setVolume(m.volume);
+    if (m.cmd === "next") go(1);
+    if (m.cmd === "prev") go(-1);
+  });
+  tell({ event: "ready" });
+})();
+</script>
+</body>
+</html>
